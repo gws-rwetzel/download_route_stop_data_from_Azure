@@ -1,0 +1,81 @@
+import os
+from datetime import datetime
+from cryptography.fernet import Fernet
+from azure.storage.blob import ContainerClient
+
+def load_decrypted_connection_string():
+    key = os.getenv('fernetKey')
+    if not key:
+        raise ValueError('Fernet key environment variable not set.')
+        
+    encrypted_conn_url = os.getenv('AZURE_STORAGE_CONNECTION_STRING')
+    if not encrypted_conn_url:
+        raise ValueError('Azure connection string environment variable not set.')
+        
+    cipher = Fernet(key.encode())
+    decrypted_url = cipher.decrypt(encrypted_conn_url.encode()).decode()
+    return decrypted_url
+
+def download_latest_blob(local_save_folder=None):
+    """
+    Checks if today's blob file already exists locally. If so, returns its path.
+    Otherwise, attempts to download it from Azure Blob Storage.
+
+    Returns:
+        str: Full local file path if found or downloaded, else None.
+    """
+    from datetime import datetime
+    import os
+    from azure.storage.blob import ContainerClient
+    from cryptography.fernet import Fernet
+
+    try:
+        if not local_save_folder:
+            # e.g. C:\Users\rwetzel\OneDrive - Granger Waste Services\Documents\RouteStops\downloads
+            local_save_folder = r"C:\Users\rwetzel\OneDrive - Granger Waste Services\Documents\RouteStops\downloads"
+        os.makedirs(local_save_folder, exist_ok=True)
+
+        # === Get today's expected blob filename ===
+        today_str = datetime.today().strftime('%Y-%m-%d')
+        blob_filename = f'getGRN_Route_Stop_History_Data_For_Export_{today_str}.json'
+        local_file_path = os.path.join(local_save_folder, blob_filename)
+
+        # ✅ Step 1: Check if it's already downloaded
+        if os.path.exists(local_file_path):
+            print(f"File already downloaded: {local_file_path}")
+            return local_file_path
+
+        # === Step 2: Connect to Azure if not found locally ===
+        key = os.getenv('fernetKey')
+        encrypted_conn_url = os.getenv('AZURE_STORAGE_CONNECTION_STRING')
+        if not key or not encrypted_conn_url:
+            raise ValueError("Missing environment variables.")
+
+        cipher = Fernet(key.encode())
+        conn_url = cipher.decrypt(encrypted_conn_url.encode()).decode()
+        cont_client = ContainerClient.from_container_url(conn_url)
+
+        blob_prefix = f'getGRN_Route_Stop_History_Data_For_Export_{today_str}'
+        print(f"Looking for blob with prefix: {blob_prefix}")
+        for blob in cont_client.list_blobs(name_starts_with=blob_prefix):
+            if blob.name.startswith(blob_prefix):
+                print(f'Found blob: {blob.name}')
+                blob_client = cont_client.get_blob_client(blob.name)
+                with open(local_file_path, 'wb') as f:
+                    f.write(blob_client.download_blob().readall())
+                print(f'Downloaded to: {local_file_path}')
+                return local_file_path
+
+        print(f"No blob found with prefix {blob_prefix}")
+        return None
+
+    except Exception as e:
+        print(f"[Azure Blob Error] {e}")
+        return None
+
+if __name__ == '__main__':
+    result = download_latest_blob()
+    if result:
+        print(f"Success! File saved at: {result}")
+    else:
+        print("Download failed or file not found.")
